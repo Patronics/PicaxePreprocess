@@ -34,6 +34,7 @@ verbose = False
 # Default options to pass to the compiler
 port = "/dev/ttyUSB0"
 chip = "08m2" # Must be lowercase m or x if included
+chip_label = None # Only an active #picaxe directive defines a chip label.
 
 # Compiler path
 compiler_path = "/usr/local/lib/picaxe/" # Needs a / afterwards
@@ -376,10 +377,18 @@ and try again, or use the offline compiler""")
     print()
     print("Done.")
                 
+def directive_label(line):
+    return line.split("'")[0].split(";")[0].split()[1]
+
+def label_defined(line):
+    """Check an #ifdef-style directive without changing the case of user defines."""
+    key = directive_label(line)
+    return key in definitions or key.lower() == chip_label
+
 def progparse(curfilename, called_from_line=None, called_from_file=None):
     """ Recursively merges and processes files """
     global definitions
-    global chip
+    global chip_label
     global port
     global include_table_sertxd
     global include_table_serout
@@ -433,14 +442,12 @@ Called from line {} in '{}'""".format(curpath, curfilename, called_from_line, ca
             else:
                 # Process ifdef, ifndef, else and endif. If not one of them, proceed with substituting defines.
                 if use_ifs and workingline.lower().startswith("#ifdef"):
-                    key = workingline.replace("'", " ").replace(";", " ").strip().split()[1] # Get just the definition we are checking exists
-                    active = is_if_active(0) and key in definitions # Evaluate based on the existence of the definition and the parent ifs whether the code should be run.
+                    active = is_if_active(0) and label_defined(workingline)
                     if_stack.append((active, active)) # Add to the stack
                     preprocessor_info("{}: #ifdef. Stack is now: {}".format(count+1, if_stack))
                     line = "; {}".format(line)
                 elif use_ifs and workingline.lower().startswith("#ifndef"):
-                    key = workingline.replace("'", " ").replace(";", " ").strip().split()[1]
-                    active = is_if_active(0) and key not in definitions
+                    active = is_if_active(0) and not label_defined(workingline)
                     if_stack.append((active, active))
                     preprocessor_info("{}: #ifndef. Stack is now: {}".format(count+1, if_stack))
                     line = "; {}".format(line)
@@ -449,8 +456,7 @@ Called from line {} in '{}'""".format(curpath, curfilename, called_from_line, ca
                     if len(if_stack) == 0:
                         preprocessor_error("""Too many elses or not enough ifs.
     Error is before or at line {} in '{}'.""".format(count+1,curfilename))
-                    key = workingline.replace("'", " ").replace(";", " ").strip().split()[1]
-                    active = is_if_active(1) and not if_stack[-1][1] and key in definitions
+                    active = is_if_active(1) and not if_stack[-1][1] and label_defined(workingline)
                     if_stack[-1] = (active, if_stack[-1][1] or active)
                     line = "; {}".format(line)
                     preprocessor_info("{}: #elseifdef. Stack is now: {}".format(count+1, if_stack))
@@ -458,8 +464,7 @@ Called from line {} in '{}'""".format(curpath, curfilename, called_from_line, ca
                     if len(if_stack) == 0:
                         preprocessor_error("""Too many elses or not enough ifs.
     Error is before or at line {} in '{}'.""".format(count+1,curfilename))
-                    key = workingline.replace("'", " ").replace(";", " ").strip().split()[1]
-                    active = is_if_active(1) and not if_stack[-1][1] and key not in definitions
+                    active = is_if_active(1) and not if_stack[-1][1] and not label_defined(workingline)
                     if_stack[-1] = (active, if_stack[-1][1] or active)
                     line = "; {}".format(line)
                     preprocessor_info("{}: #elseifndef. Stack is now: {}".format(count+1, if_stack))
@@ -480,11 +485,13 @@ Called from line {} in '{}'""".format(curpath, curfilename, called_from_line, ca
                     preprocessor_info("{}: #endif. Stack afterwards is: {}".format(count+1, if_stack))
                     line = "; {}".format(line)
                 elif workingline.lower().startswith("#undef"): # Put undef up here so that substitutions happen afterwards
-                    workingline=workingline[7:].lstrip().split("'")[0].split(";")[0].rstrip()
-                    try:
-                        del definitions[workingline.split()[0]]
-                    except KeyError:
-                        preprocessor_warning("{} was not defined originally to undefine on line {} in '{}'.".format(workingline.split()[0], count + 1, curfilename))
+                    if is_if_active(0):
+                        key = directive_label(workingline)
+                        if key.lower() == chip_label:
+                            chip_label = None
+                        elif key not in definitions:
+                            preprocessor_warning("{} was not defined originally to undefine on line {} in '{}'.".format(key, count + 1, curfilename))
+                        definitions.pop(key, None)
 
                     line = "; {}".format(line) # The compilers have not implemented this, so comment it out.
                 else:
@@ -556,6 +563,8 @@ Called from line {} in '{}'""".format(curpath, curfilename, called_from_line, ca
                     elif workingline.lower().startswith("#picaxe"): # Set the picaxe chip
                         workingline=workingline[8:].lstrip().split("'")[0].split(";")[0].rstrip()     # Remove #picaxe text, comments, and whitespace
                         set_chip(workingline)
+                        # Use the declared part, even when it shares a compiler (40X2 and 28X2).
+                        chip_label = "_" + workingline.lower()
                         with open (outputfilename, 'a') as output_file:
                             output_file.write(line.rstrip()+"      'CHIP VERSION PARSED\n")
                     elif workingline.lower().startswith("#com"): # Set the serial port
